@@ -12,14 +12,21 @@ const CONFIG = {
   accountName: 'NIMROD JAUL',
   accountIBAN: 'CY · EUR · 357033371360',
 
-  // CSV files — key = year label, value = relative path (or full URL)
-  // Add more years as you accumulate history
+  // Main (BOC) account CSVs — key = year label, value = relative path
   files: {
     '2022': 'data/2022.csv',
     '2023': 'data/2023.csv',
     '2024': 'data/2024.csv',
     '2025': 'data/2025.csv',
     '2026': 'data/2026.csv',   // ← updated monthly
+  },
+
+  // Revolut account CSVs — same key/value idea.
+  // Column schema expected (standard Revolut export):
+  //   Type, Product, Started Date, Completed Date, Description,
+  //   Amount, Fee, Currency, State, Balance
+  revolutFiles: {
+    '2026': 'data/revolut 2026.csv',
   },
 
   // Default year shown on load

@@ -391,6 +391,7 @@ function showView(view){
   if(view==='weekly')       renderWeekly();
   if(view==='categories')   renderCategories();
   if(view==='trading')      renderTrading();
+  if(view==='revolut')      renderRevolut();
   if(view==='transactions') renderTransactions();
 }
 function setBreadcrumb(parts){

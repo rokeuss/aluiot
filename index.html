@@ -83,6 +83,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-6"/></svg>
         Trading
       </a>
+      <div class="nav-section-label">Accounts</div>
+      <a href="#" class="nav-item" data-view="revolut">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/></svg>
+        Revolut
+      </a>
       <a href="#" class="nav-item" data-view="transactions">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 12h12M9 6h12M9 18h12M3 12h.01M3 6h.01M3 18h.01"/></svg>
         All Transactions
@@ -295,6 +300,9 @@
       </div>
     </section>
 
+    <!-- REVOLUT — populated by revolut.js renderRevolut() -->
+    <section id="view-revolut" class="view hidden"></section>
+
     <!-- ALL TRANSACTIONS -->
     <section id="view-transactions" class="view hidden">
       <div class="table-toolbar">
@@ -418,6 +426,7 @@
 </div>
 
 <script src="config.js"></script>
+<script src="revolut.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
