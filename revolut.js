@@ -95,11 +95,26 @@ const REVO = {
   sourceFilter: null,              // merchant row click → filter table
   inclInCats: null,                // Set of IN categories included in chart (null = defaults)
   inclOutCats: null,               // Set of OUT categories included in chart (null = all)
+  soloSources: null,               // Set of prop-firm names to isolate inside Trading Expenses
   chartMonthly: null, chartCats: null, chartSources: null
 };
 
 // Internal transfers that shouldn't count as "real" income by default.
 const REVO_EXCLUDE_IN_DEFAULT = new Set(['BOC Transfer In', 'Top-up']);
+
+// Group definitions: lets the user combine two sub-categories into one chip.
+// Clicking a group chip solos ALL its member categories together.
+const REVO_GROUPS = {
+  'Trading Profit': {
+    side: 'in',
+    icon: '📊',
+    color: '#15803D',
+    members: ['Trading Profit (Self)', 'Trading Profit (IBKR)']
+  }
+};
+function revoCategoriesIn(groupName) {
+  return (REVO_GROUPS[groupName] && REVO_GROUPS[groupName].members) || [];
+}
 
 function revoIncludedInCats() {
   // Returns the Set of IN categories currently enabled for the chart.
@@ -205,11 +220,14 @@ async function renderRevolut() {
   const yrTx = REVO.year ? REVO.tx.filter(t => String(t.year) === String(REVO.year)) : REVO.tx;
 
   // KPIs match the category chips the user has selected, so "Money In" never
-  // shows BOC→Revolut transfers by default.
+  // shows BOC→Revolut transfers by default. If prop-firm sub-chips are solo'd
+  // on the OUT side, the OUT total further narrows to just those firms.
   const inSet  = revoIncludedInCats();
   const outSet = revoIncludedOutCats();
+  const soloSrc = REVO.soloSources;
+  const matchesSrc = t => !soloSrc || !soloSrc.size || (t.category === 'Trading Expenses' && soloSrc.has(revoMatchPropFirm(t.description)));
   const totalIn  = yrTx.filter(t => t.amount > 0 && inSet.has(t.category)).reduce((s,t) => s + t.amount, 0);
-  const totalOut = yrTx.filter(t => t.amount < 0 && outSet.has(t.category)).reduce((s,t) => s + t.amount, 0);
+  const totalOut = yrTx.filter(t => t.amount < 0 && outSet.has(t.category) && matchesSrc(t)).reduce((s,t) => s + t.amount, 0);
   const net = totalIn + totalOut;
   const tradingProfit = yrTx.filter(t => t.category === 'Trading Profit (IBKR)' || t.category === 'Trading Profit (Self)')
                              .reduce((s,t) => s + t.amount, 0);
@@ -267,6 +285,10 @@ async function renderRevolut() {
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <span style="font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;min-width:60px">Money out</span>
           <div id="revo-filter-out" style="display:flex;flex-wrap:wrap;gap:4px"></div>
+        </div>
+        <div id="revo-filter-sources-row" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding-left:66px;margin-top:-2px">
+          <span style="font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-3);font-weight:700">↳ sources</span>
+          <div id="revo-filter-sources" style="display:flex;flex-wrap:wrap;gap:4px"></div>
         </div>
       </div>
       <canvas id="revo-chart-monthly"></canvas>
@@ -377,10 +399,64 @@ function renderRevoCatFilters(tx) {
   const inTotals  = sumByCat(t => t.amount > 0);
   const outTotals = sumByCat(t => t.amount < 0);
 
+  // ── Group chips (combined view of 2+ sub-categories) ──
+  const groupChipHtml = (groupName, totals) => {
+    const g = REVO_GROUPS[groupName];
+    const members = g.members.filter(m => presentIn.has(m) || presentOut.has(m));
+    if (members.length < 2) return '';
+    const total = members.reduce((s, m) => s + (totals[m] || 0), 0);
+    const target = (g.side === 'in') ? inSet : outSet;
+    const active = members.every(m => target.has(m)) && target.size === members.length;
+    const bg = active ? g.color : g.color + '22';
+    const fg = active ? '#fff'  : g.color;
+    return `<button data-togglegroup="${groupName}" title="Combine ${members.join(' + ')}" style="border:1.5px solid ${g.color};background:${bg};color:${fg};border-radius:14px;padding:3px 12px;font-size:11px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-family:var(--font-ui)">
+      <span>${g.icon}</span>${groupName} (all)
+      <span style="font-family:var(--font-mono);font-weight:500;opacity:.85">${revoFmt(total)}</span>
+    </button>`;
+  };
+  let inGroupsHtml = '';
+  Object.keys(REVO_GROUPS).forEach(g => {
+    if (REVO_GROUPS[g].side === 'in') inGroupsHtml += groupChipHtml(g, inTotals);
+  });
+
   const inEl  = document.getElementById('revo-filter-in');
   const outEl = document.getElementById('revo-filter-out');
-  if (inEl)  inEl.innerHTML  = [...presentIn].sort((a,b) => (inTotals[b]||0) - (inTotals[a]||0)).map(c => chipHtml(c, inSet.has(c),  inTotals)).join('');
+  if (inEl)  inEl.innerHTML  = inGroupsHtml + [...presentIn].sort((a,b) => (inTotals[b]||0) - (inTotals[a]||0)).map(c => chipHtml(c, inSet.has(c),  inTotals)).join('');
   if (outEl) outEl.innerHTML = [...presentOut].sort((a,b) => (outTotals[b]||0) - (outTotals[a]||0)).map(c => chipHtml(c, outSet.has(c), outTotals)).join('');
+
+  // ── Trading Expenses → prop-firm sub-chips (visible when TE is in the current set) ──
+  const srcRow = document.getElementById('revo-filter-sources-row');
+  const srcEl  = document.getElementById('revo-filter-sources');
+  const showSrcRow = outSet.has('Trading Expenses') && presentOut.has('Trading Expenses');
+  if (srcRow) srcRow.style.display = showSrcRow ? 'flex' : 'none';
+  if (srcEl && showSrcRow) {
+    // Compute total per prop firm in current year
+    const firmTotals = {};
+    tx.filter(t => t.amount < 0 && t.category === 'Trading Expenses').forEach(t => {
+      const name = revoMatchPropFirm(t.description) || '(unmatched)';
+      firmTotals[name] = (firmTotals[name] || 0) + Math.abs(t.amount);
+    });
+    const active = REVO.soloSources || new Set();
+    srcEl.innerHTML = Object.entries(firmTotals).sort((a,b) => b[1] - a[1]).map(([name, total]) => {
+      const on = active.has(name);
+      const col = '#D97706';
+      const bg = on ? col : col + '22';
+      const fg = on ? '#fff' : col;
+      return `<button data-togglesource="${name.replace(/"/g,'&quot;')}" style="border:1px solid ${col}88;background:${bg};color:${fg};border-radius:12px;padding:2px 10px;font-size:10.5px;font-weight:600;cursor:pointer;font-family:var(--font-ui)">
+        ${name} <span style="font-family:var(--font-mono);opacity:.85;margin-left:3px">${revoFmt(total)}</span>
+      </button>`;
+    }).join('');
+    srcEl.querySelectorAll('[data-togglesource]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nm = btn.dataset.togglesource;
+        const set = new Set(REVO.soloSources || []);
+        // Solo-style: click alone keeps just this one; click the only solo'd one clears.
+        if (set.has(nm) && set.size === 1) REVO.soloSources = null;
+        else REVO.soloSources = new Set([nm]);
+        renderRevolut();
+      });
+    });
+  }
 
   // Click behaviour: a chip ISOLATES itself (solo). Click same chip again (or
   // the Reset button) to go back to defaults. Clicking a chip of either side
@@ -406,6 +482,26 @@ function renderRevoCatFilters(tx) {
     });
   });
 
+  // Group chip click: solos all members of the group together.
+  document.querySelectorAll('[data-togglegroup]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const g = REVO_GROUPS[btn.dataset.togglegroup];
+      if (!g) return;
+      const members = g.members.filter(m => presentIn.has(m) || presentOut.has(m));
+      const target = (g.side === 'in') ? revoIncludedInCats() : revoIncludedOutCats();
+      const alreadySolo = members.length > 0 && target.size === members.length && members.every(m => target.has(m));
+      if (alreadySolo) {
+        REVO.inclInCats = null; REVO.inclOutCats = null;
+      } else if (g.side === 'in') {
+        REVO.inclInCats = new Set(members); REVO.inclOutCats = new Set();
+      } else {
+        REVO.inclInCats = new Set(); REVO.inclOutCats = new Set(members);
+      }
+      REVO.soloSources = null;
+      renderRevolut();
+    });
+  });
+
   // Reset button
   const hostRow = document.getElementById('revo-filter-in')?.parentElement?.parentElement;
   if (hostRow && !document.getElementById('revo-filter-reset')) {
@@ -414,7 +510,7 @@ function renderRevoCatFilters(tx) {
     resetBtn.textContent = 'Reset filters';
     resetBtn.style.cssText = 'margin-top:4px;background:var(--bg-alt);border:1px solid var(--border);border-radius:14px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;color:var(--text-2);align-self:flex-start';
     resetBtn.onclick = () => {
-      REVO.inclInCats = null; REVO.inclOutCats = null; REVO.sourceFilter = null;
+      REVO.inclInCats = null; REVO.inclOutCats = null; REVO.sourceFilter = null; REVO.soloSources = null;
       renderRevolut();
     };
     hostRow.appendChild(resetBtn);
@@ -453,11 +549,13 @@ const RevoBarLabelPlugin = {
 function renderRevoMonthlyChart(tx) {
   const inSet  = revoIncludedInCats();
   const outSet = revoIncludedOutCats();
+  const soloSrc = REVO.soloSources;
+  const matchesSrc = t => !soloSrc || !soloSrc.size || (t.category === 'Trading Expenses' && soloSrc.has(revoMatchPropFirm(t.description)));
   const byMonth = {};
   tx.forEach(t => {
     if (!byMonth[t.ym]) byMonth[t.ym] = { income: 0, expense: 0, profit: 0 };
-    if (t.amount > 0 && inSet.has(t.category))  byMonth[t.ym].income  += t.amount;
-    if (t.amount < 0 && outSet.has(t.category)) byMonth[t.ym].expense += Math.abs(t.amount);
+    if (t.amount > 0 && inSet.has(t.category))                    byMonth[t.ym].income  += t.amount;
+    if (t.amount < 0 && outSet.has(t.category) && matchesSrc(t))  byMonth[t.ym].expense += Math.abs(t.amount);
     if (t.category === 'Trading Profit (IBKR)' || t.category === 'Trading Profit (Self)')
       byMonth[t.ym].profit += t.amount;
   });
