@@ -91,9 +91,31 @@ const REVO = {
   files: (typeof CONFIG !== 'undefined' && CONFIG.revolutFiles) || { '2026': 'data/revolut 2026.csv' },
   tx: [], loaded: false, loading: false,
   year: null,
-  catFilter: null,
-  chartMonthly: null, chartCats: null
+  catFilter: null,                 // doughnut click → filter whole page
+  sourceFilter: null,              // merchant row click → filter table
+  inclInCats: null,                // Set of IN categories included in chart (null = defaults)
+  inclOutCats: null,               // Set of OUT categories included in chart (null = all)
+  chartMonthly: null, chartCats: null, chartSources: null
 };
+
+// Internal transfers that shouldn't count as "real" income by default.
+const REVO_EXCLUDE_IN_DEFAULT = new Set(['BOC Transfer In', 'Top-up']);
+
+function revoIncludedInCats() {
+  // Returns the Set of IN categories currently enabled for the chart.
+  if (REVO.inclInCats) return REVO.inclInCats;
+  const set = new Set();
+  Object.entries(REVO_CATS).forEach(([k, v]) => {
+    if ((v.kind === 'in' || v.kind === 'any') && !REVO_EXCLUDE_IN_DEFAULT.has(k)) set.add(k);
+  });
+  return set;
+}
+function revoIncludedOutCats() {
+  if (REVO.inclOutCats) return REVO.inclOutCats;
+  const set = new Set();
+  Object.entries(REVO_CATS).forEach(([k, v]) => { if (v.kind === 'out' || v.kind === 'any') set.add(k); });
+  return set;
+}
 
 const REVO_THEME = {
   income: '#16A34A', expense: '#DC2626',
@@ -182,9 +204,12 @@ async function renderRevolut() {
   const tx = revoFiltered();
   const yrTx = REVO.year ? REVO.tx.filter(t => String(t.year) === String(REVO.year)) : REVO.tx;
 
-  // KPIs from year-filtered (ignoring category filter) for stable view
-  const totalIn  = yrTx.filter(t => t.amount > 0).reduce((s,t) => s + t.amount, 0);
-  const totalOut = yrTx.filter(t => t.amount < 0).reduce((s,t) => s + t.amount, 0);
+  // KPIs match the category chips the user has selected, so "Money In" never
+  // shows BOC→Revolut transfers by default.
+  const inSet  = revoIncludedInCats();
+  const outSet = revoIncludedOutCats();
+  const totalIn  = yrTx.filter(t => t.amount > 0 && inSet.has(t.category)).reduce((s,t) => s + t.amount, 0);
+  const totalOut = yrTx.filter(t => t.amount < 0 && outSet.has(t.category)).reduce((s,t) => s + t.amount, 0);
   const net = totalIn + totalOut;
   const tradingProfit = yrTx.filter(t => t.category === 'Trading Profit (IBKR)' || t.category === 'Trading Profit (Self)')
                              .reduce((s,t) => s + t.amount, 0);
@@ -213,14 +238,14 @@ async function renderRevolut() {
         <div class="kpi-sub">IBKR + self-transfers</div>
       </div>
       <div class="kpi-card kpi-net">
-        <div class="kpi-label">Money In</div>
+        <div class="kpi-label">Money In (filtered)</div>
         <div class="kpi-value green">${revoFmt(totalIn)}</div>
-        <div class="kpi-sub">${yrTx.filter(t=>t.amount>0).length} credits</div>
+        <div class="kpi-sub">${yrTx.filter(t=>t.amount>0 && inSet.has(t.category)).length} credits · excludes internal transfers by default</div>
       </div>
       <div class="kpi-card kpi-expense">
-        <div class="kpi-label">Money Out</div>
+        <div class="kpi-label">Money Out (filtered)</div>
         <div class="kpi-value red">${revoFmt(Math.abs(totalOut))}</div>
-        <div class="kpi-sub">${yrTx.filter(t=>t.amount<0).length} debits</div>
+        <div class="kpi-sub">${yrTx.filter(t=>t.amount<0 && outSet.has(t.category)).length} debits</div>
       </div>
       <div class="kpi-card kpi-balance">
         <div class="kpi-label">Latest Balance</div>
@@ -229,12 +254,29 @@ async function renderRevolut() {
       </div>
     </div>
 
-    <div class="chart-card full" style="margin-bottom:18px">
+    <div class="chart-card full" style="margin-bottom:12px">
       <div class="chart-card-header">
         <h3>Monthly Income vs Expenses</h3>
-        <span style="font-size:11px;color:var(--text-3)">Click a bar segment to filter</span>
+        <span style="font-size:11px;color:var(--text-3)">Tick categories below to include. "BOC Transfer In" and "Top-up" are off by default (internal transfers).</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span style="font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;min-width:60px">Money in</span>
+          <div id="revo-filter-in" style="display:flex;flex-wrap:wrap;gap:4px"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span style="font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;min-width:60px">Money out</span>
+          <div id="revo-filter-out" style="display:flex;flex-wrap:wrap;gap:4px"></div>
+        </div>
       </div>
       <canvas id="revo-chart-monthly"></canvas>
+    </div>
+    <div class="chart-card full" style="margin-bottom:18px">
+      <div class="chart-card-header">
+        <h3>Where it comes from / goes — by Source, per Month</h3>
+        <span style="font-size:11px;color:var(--text-3)">Stacked by top sources within the categories above</span>
+      </div>
+      <canvas id="revo-chart-sources" style="max-height:280px"></canvas>
     </div>
 
     <div class="charts-row-eq">
@@ -297,7 +339,9 @@ async function renderRevolut() {
     });
   });
 
+  renderRevoCatFilters(yrTx);
   renderRevoMonthlyChart(yrTx);
+  renderRevoSourceStack(yrTx);
   renderRevoCategoryChart(yrTx);
   renderRevoSources(yrTx);
   renderRevoCatChips(yrTx);
@@ -305,13 +349,67 @@ async function renderRevolut() {
   wireRevoReassign();
 }
 
-// ───────── MONTHLY CHART ─────────
+// ───────── CATEGORY FILTER CHIPS (above chart) ─────────
+function renderRevoCatFilters(tx) {
+  const inSet = revoIncludedInCats();
+  const outSet = revoIncludedOutCats();
+
+  // Figure out which categories actually appear this year, so we only show relevant ones
+  const presentIn  = new Set(tx.filter(t => t.amount > 0).map(t => t.category));
+  const presentOut = new Set(tx.filter(t => t.amount < 0).map(t => t.category));
+
+  const chipHtml = (name, active, totalByCat) => {
+    const m = revoCatMeta(name);
+    const n = totalByCat[name] || 0;
+    const bg = active ? m.color : m.color + '22';
+    const fg = active ? '#fff'  : m.color;
+    return `<button data-togglecat="${name}" style="border:1px solid ${m.color}66;background:${bg};color:${fg};border-radius:14px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-family:var(--font-ui)">
+      <span>${m.icon}</span>${name}
+      <span style="font-family:var(--font-mono);font-weight:500;opacity:.8">${revoFmt(n)}</span>
+    </button>`;
+  };
+
+  const sumByCat = (filter) => {
+    const o = {};
+    tx.filter(filter).forEach(t => { o[t.category] = (o[t.category] || 0) + Math.abs(t.amount); });
+    return o;
+  };
+  const inTotals  = sumByCat(t => t.amount > 0);
+  const outTotals = sumByCat(t => t.amount < 0);
+
+  const inEl  = document.getElementById('revo-filter-in');
+  const outEl = document.getElementById('revo-filter-out');
+  if (inEl)  inEl.innerHTML  = [...presentIn].sort((a,b) => (inTotals[b]||0) - (inTotals[a]||0)).map(c => chipHtml(c, inSet.has(c),  inTotals)).join('');
+  if (outEl) outEl.innerHTML = [...presentOut].sort((a,b) => (outTotals[b]||0) - (outTotals[a]||0)).map(c => chipHtml(c, outSet.has(c), outTotals)).join('');
+
+  document.querySelectorAll('[data-togglecat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cat = btn.dataset.togglecat;
+      const kind = revoCatMeta(cat).kind;
+      const isIn = (kind === 'in' || (kind === 'any' && presentIn.has(cat) && !presentOut.has(cat)));
+      if (isIn) {
+        const set = new Set(revoIncludedInCats());
+        set.has(cat) ? set.delete(cat) : set.add(cat);
+        REVO.inclInCats = set;
+      } else {
+        const set = new Set(revoIncludedOutCats());
+        set.has(cat) ? set.delete(cat) : set.add(cat);
+        REVO.inclOutCats = set;
+      }
+      renderRevolut();
+    });
+  });
+}
+
+// ───────── MONTHLY CHART (respects category filter chips) ─────────
 function renderRevoMonthlyChart(tx) {
+  const inSet  = revoIncludedInCats();
+  const outSet = revoIncludedOutCats();
   const byMonth = {};
   tx.forEach(t => {
     if (!byMonth[t.ym]) byMonth[t.ym] = { income: 0, expense: 0, profit: 0 };
-    if (t.amount > 0) byMonth[t.ym].income += t.amount;
-    else              byMonth[t.ym].expense += Math.abs(t.amount);
+    if (t.amount > 0 && inSet.has(t.category))  byMonth[t.ym].income  += t.amount;
+    if (t.amount < 0 && outSet.has(t.category)) byMonth[t.ym].expense += Math.abs(t.amount);
     if (t.category === 'Trading Profit (IBKR)' || t.category === 'Trading Profit (Self)')
       byMonth[t.ym].profit += t.amount;
   });
@@ -325,9 +423,9 @@ function renderRevoMonthlyChart(tx) {
     data: {
       labels,
       datasets: [
-        { type: 'bar', label: 'Money In',       data: months.map(m => byMonth[m].income),  backgroundColor: 'rgba(22,163,74,0.75)',  borderRadius: 4, order: 2 },
-        { type: 'bar', label: 'Money Out',      data: months.map(m => byMonth[m].expense), backgroundColor: REVO_THEME.bar,          borderRadius: 4, order: 2 },
-        { type: 'line', label: 'Trading Profit', data: months.map(m => byMonth[m].profit), borderColor: '#059669', backgroundColor: '#059669', tension: 0.3, borderWidth: 2, pointRadius: 3, order: 1, yAxisID: 'y' }
+        { type: 'bar',  label: 'Money In',        data: months.map(m => byMonth[m].income),  backgroundColor: 'rgba(22,163,74,0.75)', borderRadius: 4, order: 2 },
+        { type: 'bar',  label: 'Money Out',       data: months.map(m => byMonth[m].expense), backgroundColor: REVO_THEME.bar,         borderRadius: 4, order: 2 },
+        { type: 'line', label: 'Trading Profit',  data: months.map(m => byMonth[m].profit),  borderColor: '#059669', backgroundColor: '#059669', tension: 0.3, borderWidth: 2, pointRadius: 3, order: 1, yAxisID: 'y' }
       ]
     },
     options: {
@@ -336,6 +434,93 @@ function renderRevoMonthlyChart(tx) {
       scales: {
         x: { grid: { display: false } },
         y: { grid: { color: REVO_THEME.grid }, ticks: { callback: v => '€' + v } }
+      }
+    }
+  });
+}
+
+// ───────── STACKED BY-SOURCE CHART ─────────
+// For each month, break "Money In" (or whichever categories are selected) down
+// by actual source/merchant string, so you can see per month that 2k came from
+// Interactive Brokers, 500 from Wise, etc.
+function renderRevoSourceStack(tx) {
+  const inSet  = revoIncludedInCats();
+  const outSet = revoIncludedOutCats();
+  // Keep both sides: positive stacks on top axis, negative below, but we'll
+  // show whichever has data. If a user ticked only IN categories, only IN
+  // bars appear; same for OUT.
+  const relevant = tx.filter(t =>
+    (t.amount > 0 && inSet.has(t.category)) ||
+    (t.amount < 0 && outSet.has(t.category))
+  );
+  if (!relevant.length) {
+    const ctx = document.getElementById('revo-chart-sources');
+    if (ctx && REVO.chartSources) { REVO.chartSources.destroy(); REVO.chartSources = null; }
+    if (ctx) ctx.getContext('2d').clearRect(0, 0, ctx.width, ctx.height);
+    return;
+  }
+
+  // Normalize source: use description, truncated; fall back to type
+  const srcKey = t => (t.description || t.type || '(no description)').trim();
+
+  // Pick top N sources overall (by abs total) to keep the chart readable.
+  const totals = {};
+  relevant.forEach(t => { const k = srcKey(t); totals[k] = (totals[k] || 0) + Math.abs(t.amount); });
+  const TOP_N = 8;
+  const topSources = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, TOP_N).map(e => e[0]);
+  const topSet = new Set(topSources);
+  const OTHER = 'Other';
+  const sources = [...topSources, OTHER];
+
+  const months = [...new Set(relevant.map(t => t.ym))].sort();
+  const labels = months.map(revoMonthLabel);
+
+  // For each source, build [monthlyValues] — positive if the source is an
+  // income source, negative if expense. If a source has both, split by sign.
+  const palette = ['#2563EB','#16A34A','#DC2626','#CA8A04','#7C3AED','#0891B2','#DB2777','#64748B','#F97316','#059669'];
+  const datasets = sources.map((src, i) => {
+    const data = months.map(() => 0);
+    const color = palette[i % palette.length];
+    return { label: src, data, backgroundColor: color, borderRadius: 3, stack: 'stk' };
+  });
+
+  const srcIdx = Object.fromEntries(sources.map((s, i) => [s, i]));
+  relevant.forEach(t => {
+    const name = topSet.has(srcKey(t)) ? srcKey(t) : OTHER;
+    const mi = months.indexOf(t.ym);
+    const si = srcIdx[name];
+    datasets[si].data[mi] += t.amount;  // keep sign: income positive, expense negative
+  });
+
+  const ctx = document.getElementById('revo-chart-sources');
+  if (!ctx) return;
+  if (REVO.chartSources) REVO.chartSources.destroy();
+  REVO.chartSources = new Chart(ctx.getContext('2d'), {
+    type: 'bar',
+    data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 }, padding: 8 } },
+        tooltip: {
+          callbacks: {
+            label: c => `${c.dataset.label}: ${revoFmt(c.parsed.y)}`
+          }
+        }
+      },
+      onClick: (_, els) => {
+        if (els.length) {
+          const name = sources[els[0].datasetIndex];
+          if (name === OTHER) return;
+          REVO.sourceFilter = name;
+          renderRevoTable(revoFiltered());
+          const tbl = document.getElementById('revo-tx-body');
+          if (tbl) tbl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      },
+      scales: {
+        x: { stacked: true, grid: { display: false } },
+        y: { stacked: true, grid: { color: REVO_THEME.grid }, ticks: { callback: v => '€' + v } }
       }
     }
   });
@@ -418,8 +603,8 @@ function renderRevoSources(tx) {
     return Object.entries(by).sort((a, b) => b[1].total - a[1].total).slice(0, limit);
   };
   const rows = (list, colorClass) => list.map(([name, s]) => `
-    <div class="merchant-row">
-      <span class="merchant-name" title="${name.replace(/"/g,'&quot;')}">${name}</span>
+    <div class="merchant-row" data-revosrc="${name.replace(/"/g,'&quot;')}" style="cursor:pointer" title="Click to filter the transactions table">
+      <span class="merchant-name">${name}</span>
       <div class="merchant-stats">
         <span class="merchant-total" style="color:var(--${colorClass})">${revoFmt(s.total)}</span>
         <span class="merchant-count">${s.count} tx</span>
@@ -428,14 +613,22 @@ function renderRevoSources(tx) {
 
   el.innerHTML = `
     <div>
-      <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;margin-bottom:6px">Top money in</div>
+      <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;margin-bottom:6px">Top money in · <span style="color:var(--text-3);font-weight:500;text-transform:none;letter-spacing:0">click to drill down</span></div>
       ${rows(topBy(t => t.amount > 0), 'green')}
     </div>
     <div>
-      <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;margin-bottom:6px">Top money out</div>
+      <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:700;margin-bottom:6px">Top money out · <span style="color:var(--text-3);font-weight:500;text-transform:none;letter-spacing:0">click to drill down</span></div>
       ${rows(topBy(t => t.amount < 0), 'red')}
     </div>
   `;
+  el.querySelectorAll('[data-revosrc]').forEach(row => {
+    row.addEventListener('click', () => {
+      REVO.sourceFilter = row.dataset.revosrc;
+      renderRevoTable(revoFiltered());
+      const tbody = document.getElementById('revo-tx-body');
+      if (tbody) tbody.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
 }
 
 // ───────── TABLE ─────────
@@ -455,13 +648,21 @@ function renderRevoTable(tx) {
     const ft = typeSel ? typeSel.value : '';
     const fm = monthSel ? monthSel.value : '';
     const q = (document.getElementById('revo-search')?.value || '').toLowerCase();
+    const srcQ = REVO.sourceFilter ? REVO.sourceFilter.toLowerCase() : '';
     const filtered = tx.filter(t =>
       (!fc || t.category === fc) &&
       (!ft || t.type === ft) &&
       (!fm || t.ym === fm) &&
+      (!srcQ || (t.description || '').toLowerCase() === srcQ || (t.description || '').toLowerCase().includes(srcQ)) &&
       (!q || (t.description || '').toLowerCase().includes(q) || t.type.toLowerCase().includes(q) || t.category.toLowerCase().includes(q))
     );
-    document.getElementById('revo-row-count').textContent = `${filtered.length} rows`;
+    const rc = document.getElementById('revo-row-count');
+    if (rc) {
+      rc.innerHTML = `${filtered.length} rows` +
+        (REVO.sourceFilter ? ` · <button id="revo-clear-src" style="background:var(--blue);color:#fff;border:none;border-radius:6px;padding:2px 10px;font-size:11px;font-weight:600;cursor:pointer">✕ ${REVO.sourceFilter}</button>` : '');
+      const btn = document.getElementById('revo-clear-src');
+      if (btn) btn.addEventListener('click', () => { REVO.sourceFilter = null; draw(); });
+    }
     document.getElementById('revo-tx-body').innerHTML = filtered.map(t => {
       const meta = revoCatMeta(t.category);
       return `<tr>
