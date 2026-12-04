@@ -89,10 +89,13 @@ const CAT_RULES = [
 ];
 
 const TRADING_TOOL_PATTERNS = [
-  { name:'Tradeify',   rx:/TRADEIFY/i },
-  { name:'Bulenox',    rx:/BULENOX/i },
-  { name:'TakeProfit', rx:/TAKEPROFITT?/i },
-  { name:'BWoost',     rx:/BWOOST/i },
+  { name:'Tradeify',            rx:/TRADEIFY/i },
+  { name:'Bulenox',             rx:/BULENOX/i },
+  { name:'TakeProfit',          rx:/TAKE\s*PROFITT?|TAKEPROFITT?/i },
+  { name:'BWoost',              rx:/BWOOST/i },
+  { name:'The Legends Trading', rx:/LEGENDS?\s*TRADING|THE\s*LEGENDS/i },
+  { name:'Apex Trader Funding', rx:/APEX\s*TRADER|APEX\s*FUNDING/i },
+  { name:'TradingView',         rx:/TRADING\s*VIEW|TRADINGVIEW/i },
 ];
 
 const BUILTIN_INCOME_CATS = new Set(['Salary','Investment Returns','Credits / Refunds','Internal Transfer','Housekeeper']);
@@ -227,6 +230,7 @@ function parseCSV(text, year) {
       debit, credit, balance,
       category: categorize(id, desc, txType, debit),
       year,
+      source: 'BOC Visa',
     });
   }
   return tx;
@@ -390,9 +394,17 @@ function showView(view){
   if(view==='monthly')      renderMonthly();
   if(view==='weekly')       renderWeekly();
   if(view==='categories')   renderCategories();
-  if(view==='trading')      renderTrading();
+  if(view==='trading')      {
+    if (typeof loadRevolut === 'function' && !(window.REVO && window.REVO.loaded))
+      loadRevolut().then(renderTrading);
+    renderTrading();
+  }
   if(view==='revolut')      renderRevolut();
-  if(view==='transactions') renderTransactions();
+  if(view==='transactions') {
+    if (typeof loadRevolut === 'function' && !(window.REVO && window.REVO.loaded))
+      loadRevolut().then(renderTransactions);
+    renderTransactions();
+  }
 }
 function setBreadcrumb(parts){
   document.getElementById('breadcrumb').innerHTML=
@@ -944,7 +956,12 @@ function renderTrends(){
 // TRADING VIEW
 // ══════════════════════════════════════════════════
 function renderTrading(){
-  const tx = State.allTx.filter(t => t.category === 'Trading Tools' && t.debit > 0);
+  let tx = State.allTx.filter(t => t.category === 'Trading Tools' && t.debit > 0);
+  // Also pull in Revolut card purchases that match any trading tool pattern
+  if (typeof window.getRevolutTradingTx === 'function') {
+    try { tx = tx.concat(window.getRevolutTradingTx()); }
+    catch(e){ console.warn('Revolut trading merge failed:', e); }
+  }
   const total = sumDebit(tx);
   const byM = {};
   tx.forEach(t => {
@@ -1306,26 +1323,40 @@ document.getElementById('cat-back-0')?.addEventListener('click',()=>{
 // ══════════════════════════════════════════════════
 function renderTransactions(){
   applyFilters();
-  const tx=[...State.filteredTx].sort((a,b)=>{
+  // Merge in Revolut transactions, normalized to BOC shape, tagged source='Revolut Card'
+  let combined = [...State.filteredTx];
+  if (typeof window.getRevolutTxForMain === 'function') {
+    try {
+      const revo = window.getRevolutTxForMain(State.currentYear, State.currentMonth);
+      combined = combined.concat(revo);
+    } catch(e) { console.warn('Revolut merge failed:', e); }
+  }
+  const tx=combined.sort((a,b)=>{
     const d=State.sortDir==='asc'?1:-1;
     if(State.sortCol==='date')    return d*(a.date-b.date);
     if(State.sortCol==='debit')   return d*(a.debit-b.debit);
     if(State.sortCol==='credit')  return d*(a.credit-b.credit);
-    if(State.sortCol==='balance') return d*(a.balance-b.balance);
+    if(State.sortCol==='balance') return d*((a.balance||0)-(b.balance||0));
     if(State.sortCol==='merchant')return d*a.merchant.localeCompare(b.merchant);
     if(State.sortCol==='category')return d*a.category.localeCompare(b.category);
+    if(State.sortCol==='source')  return d*(a.source||'').localeCompare(b.source||'');
     return 0;
   });
-  document.getElementById('row-count').textContent=`${tx.length} transactions`;
-  document.getElementById('tx-body').innerHTML=tx.map(t=>`<tr>
+  const bocCount = tx.filter(t=>t.source==='BOC Visa').length;
+  const revoCount = tx.filter(t=>t.source==='Revolut Card').length;
+  document.getElementById('row-count').textContent=`${tx.length} transactions · BOC ${bocCount} · Revolut ${revoCount}`;
+  document.getElementById('tx-body').innerHTML=tx.map(t=>{
+    const srcColor = t.source==='Revolut Card' ? '#7C3AED' : '#2563EB';
+    return `<tr>
     <td class="date-cell">${t.date.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}</td>
-    <td class="merchant-cell" title="${t.desc}">${t.merchant}</td>
+    <td><span class="cat-badge" style="background:${srcColor}22;color:${srcColor};border-color:${srcColor}44">${t.source||'—'}</span></td>
+    <td class="merchant-cell" title="${(t.desc||'').replace(/"/g,'&quot;')}">${t.merchant}</td>
     <td>${catBadge(t.category, t.id)}</td>
     <td class="${t.debit>0?'debit-cell':'num'}">${t.debit>0?fmt(t.debit):'—'}</td>
     <td class="${t.credit>0?'credit-cell':'num'}">${t.credit>0?fmt(t.credit):'—'}</td>
     <td class="balance-cell">${t.balance>0?fmt(t.balance):'—'}</td>
     <td>${sourceLink(t)}</td>
-  </tr>`).join('');
+  </tr>`;}).join('');
 }
 
 document.querySelectorAll('#tx-table thead th[data-sort]').forEach(th=>{
