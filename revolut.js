@@ -382,24 +382,72 @@ function renderRevoCatFilters(tx) {
   if (inEl)  inEl.innerHTML  = [...presentIn].sort((a,b) => (inTotals[b]||0) - (inTotals[a]||0)).map(c => chipHtml(c, inSet.has(c),  inTotals)).join('');
   if (outEl) outEl.innerHTML = [...presentOut].sort((a,b) => (outTotals[b]||0) - (outTotals[a]||0)).map(c => chipHtml(c, outSet.has(c), outTotals)).join('');
 
+  // Click behaviour: a chip ISOLATES itself (solo). Click same chip again (or
+  // the Reset button) to go back to defaults. Clicking a chip of either side
+  // hides the other side entirely, so the chart shows that one subject only.
   document.querySelectorAll('[data-togglecat]').forEach(btn => {
     btn.addEventListener('click', () => {
       const cat = btn.dataset.togglecat;
       const kind = revoCatMeta(cat).kind;
-      const isIn = (kind === 'in' || (kind === 'any' && presentIn.has(cat) && !presentOut.has(cat)));
-      if (isIn) {
-        const set = new Set(revoIncludedInCats());
-        set.has(cat) ? set.delete(cat) : set.add(cat);
-        REVO.inclInCats = set;
+      const chipIsIn = (kind === 'in' || (kind === 'any' && presentIn.has(cat) && !presentOut.has(cat)));
+      const curIn  = revoIncludedInCats();
+      const curOut = revoIncludedOutCats();
+      const isSolo = chipIsIn
+        ? (curIn.size === 1 && curIn.has(cat) && curOut.size === 0)
+        : (curOut.size === 1 && curOut.has(cat) && curIn.size === 0);
+      if (isSolo) {
+        REVO.inclInCats = null;  REVO.inclOutCats = null;   // back to defaults
+      } else if (chipIsIn) {
+        REVO.inclInCats = new Set([cat]);  REVO.inclOutCats = new Set();
       } else {
-        const set = new Set(revoIncludedOutCats());
-        set.has(cat) ? set.delete(cat) : set.add(cat);
-        REVO.inclOutCats = set;
+        REVO.inclInCats = new Set();       REVO.inclOutCats = new Set([cat]);
       }
       renderRevolut();
     });
   });
+
+  // Reset button
+  const hostRow = document.getElementById('revo-filter-in')?.parentElement?.parentElement;
+  if (hostRow && !document.getElementById('revo-filter-reset')) {
+    const resetBtn = document.createElement('button');
+    resetBtn.id = 'revo-filter-reset';
+    resetBtn.textContent = 'Reset filters';
+    resetBtn.style.cssText = 'margin-top:4px;background:var(--bg-alt);border:1px solid var(--border);border-radius:14px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;color:var(--text-2);align-self:flex-start';
+    resetBtn.onclick = () => {
+      REVO.inclInCats = null; REVO.inclOutCats = null; REVO.sourceFilter = null;
+      renderRevolut();
+    };
+    hostRow.appendChild(resetBtn);
+  }
 }
+
+// ───────── BAR-LABEL PLUGIN ─────────
+// Draws the numeric value on top of each bar so the user can read totals
+// at a glance without having to hover each one.
+const RevoBarLabelPlugin = {
+  id: 'revoBarLabels',
+  afterDatasetsDraw(chart) {
+    const { ctx, data } = chart;
+    ctx.save();
+    ctx.font = '600 10.5px "DM Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = '#334155';
+    data.datasets.forEach((ds, di) => {
+      if (ds.type === 'line') return;
+      if (ds._skipLabels) return;
+      const meta = chart.getDatasetMeta(di);
+      meta.data.forEach((bar, i) => {
+        const v = ds.data[i];
+        if (!v || Math.abs(v) < 1) return;
+        const label = '€' + Math.round(Math.abs(v)).toLocaleString('en-US');
+        const y = v >= 0 ? bar.y - 3 : bar.y + 12;
+        ctx.fillText(label, bar.x, y);
+      });
+    });
+    ctx.restore();
+  }
+};
 
 // ───────── MONTHLY CHART (respects category filter chips) ─────────
 function renderRevoMonthlyChart(tx) {
@@ -420,6 +468,7 @@ function renderRevoMonthlyChart(tx) {
   if (!ctx) return;
   if (REVO.chartMonthly) REVO.chartMonthly.destroy();
   REVO.chartMonthly = new Chart(ctx.getContext('2d'), {
+    plugins: [RevoBarLabelPlugin],
     data: {
       labels,
       datasets: [
@@ -430,6 +479,7 @@ function renderRevoMonthlyChart(tx) {
     },
     options: {
       responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 18 } },           // headroom for the labels
       plugins: { legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } } },
       scales: {
         x: { grid: { display: false } },
